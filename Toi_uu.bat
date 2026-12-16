@@ -64,6 +64,13 @@ echo.
 echo Schedule Windows Update cache cleanup every 7 days
 schtasks /create /tn "Clear WU Cache" /tr "cmd /c net stop wuauserv & net stop bits & rd /s /q %windir%\SoftwareDistribution\Download & md %windir%\SoftwareDistribution\Download & net start bits & net start wuauserv" /sc daily /mo 7 /st 12:00 /ru SYSTEM /rl HIGHEST /f
 
+rem ======= [CHANGE 7] Disable ipv6 =======
+echo.
+echo Disable IPV6 for all network adapter
+powershell.exe -Command "Disable-NetAdapterBinding -Name '*' -ComponentID ms_tcpip6"
+rem Then, print list network adapter ipv6 disabled to recheck
+powershell.exe -Command "Get-NetAdapterBinding -Name '*' -ComponentID ms_tcpip6"
+
 echo.
 echo Optimize (TRIM) SSD disk (C, D drive)
 defrag C: /O
