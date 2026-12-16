@@ -144,7 +144,7 @@ for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "[Environment]
 
 for %%F in ("BCUninstaller.lnk" "VLC media player.lnk" "Twinkle Tray.lnk") do (
     del /f /q "%PUBLIC%\Desktop\%%~F" >nul 2>&1
-    if defined USERDESKTOP del /f /q "%USERDESKTOP%\%%~F" >nul 2>&1
+    if defined USERDESKTOP del /f /q "%USERPROFILE%\DESKTOP\%%~F" >nul 2>&1
 )
 
 echo Done.
