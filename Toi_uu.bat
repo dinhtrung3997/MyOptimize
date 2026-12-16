@@ -5,6 +5,12 @@ rem Check if run by Admin [https://stackoverflow.com/a/16285248].
 net session >nul 2>&1 || (echo This script requires Admin.& pause& goto :eof)
 
 echo.
+rem ===== [CHANGE 1: ask before creating restore point] BEGIN =====
+rem Ask first, because this can be slow on some drives. Auto Yes after 20s
+choice /c YN /n /t 20 /d Y /m "Create a restore point first? [Y/N] (default Y in 20s): "
+if errorlevel 2 goto :afterRestore
+rem ===== [CHANGE 1: ask before creating restore point] END =====
+
 rem Enable System restore first
 powershell.exe -NoProfile -Command "Enable-ComputerRestore -Drive 'C:\'"
 echo Create snapshot and backup registry
@@ -17,6 +23,10 @@ rem Create System Restore Point to make snapshot
 powershell.exe -NoProfile -Command "Checkpoint-Computer -Description 'BeforeOptimize' -RestorePointType 'MODIFY_SETTINGS'"
 rem Clear value key return default
 reg delete "%srkey%" /v SystemRestorePointCreationFrequency /f >nul 2>&1
+
+rem ===== [CHANGE 1: jump target when user picks N] BEGIN =====
+:afterRestore
+rem ===== [CHANGE 1: jump target when user picks N] END =====
 
 echo.
 echo Adjust some STRING or WORD of registry
@@ -95,23 +105,36 @@ echo Done!
 exit /b
 
 
+rem ===== [CHANGE 2: detect Laptop / Mini PC / Desktop] BEGIN =====
 :lapOrDesk
 echo Checking platform..
-set "isLaptop=0"
-for /f %%A in ('powershell -NoProfile -Command "$t=@((Get-CimInstance Win32_SystemEnclosure).ChassisTypes); $b=[bool](Get-CimInstance Win32_Battery); $core=[bool]($t | Where-Object {$_ -in 8,9,10,14,30,31,32}); $amb=[bool]($t | Where-Object {$_ -in 1,2,11,12,18,21}); [int]($core -or ($b -and $amb))"') do set "isLaptop=%%A"
+rem 1 = Laptop, 2 = Mini PC (or low power CPU), 0 = Desktop
+set "platform=0"
+for /f %%A in ('powershell -NoProfile -Command "$t=@((Get-CimInstance Win32_SystemEnclosure).ChassisTypes); $b=[bool](Get-CimInstance Win32_Battery); $core=[bool]($t | Where-Object {$_ -in 8,9,10,14,30,31,32}); $amb=[bool]($t | Where-Object {$_ -in 1,2,11,12,18,21}); $mini=[bool]($t | Where-Object {$_ -in 34,35,36}); $cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name; $low=$cpu -match '\bN\d{2,4}\b|\bJ\d{4}\b|\d{3,5}(U|H|HS|HK|HQ|HX|QM|MQ|P|Y|T|GE|G[1-7])\b|Ryzen AI .*\b\d{3}\b'; if($core -or ($b -and $amb)){1}elseif($mini -or $low){2}else{0}"') do set "platform=%%A"
 
-if "%isLaptop%"=="1" (
-  echo Laptop: set Balanced power plan
-  powercfg -setactive 381b4222-f694-41f0-9685-ff5bb260df2e
-  powercfg -change -monitor-timeout-ac 60
-  powercfg -change -monitor-timeout-dc 15
-  powercfg -change -standby-timeout-ac 0
-) else (
-  echo Desktop: set High Performance power plan
-  powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
-  powercfg -change -monitor-timeout-ac 60
-)
+if "%platform%"=="1" goto :setLaptop
+if "%platform%"=="2" goto :setMiniPC
+
+echo Desktop: set High Performance power plan
+powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+powercfg -change -monitor-timeout-ac 60
 goto :eof
+
+:setLaptop
+echo Laptop: set Balanced power plan
+powercfg -setactive 381b4222-f694-41f0-9685-ff5bb260df2e
+powercfg -change -monitor-timeout-ac 60
+powercfg -change -monitor-timeout-dc 15
+powercfg -change -standby-timeout-ac 0
+goto :eof
+
+:setMiniPC
+echo Mini PC: set Balanced power plan
+powercfg -setactive 381b4222-f694-41f0-9685-ff5bb260df2e
+powercfg -change -monitor-timeout-ac 60
+powercfg -change -standby-timeout-ac 0
+goto :eof
+rem ===== [CHANGE 2: detect Laptop / Mini PC / Desktop] END =====
 
 :adjustRegistry
 echo Checking OS version first
@@ -125,8 +148,70 @@ if %build% GEQ 22000 (
 ) else if %build% GEQ 10240 (
   echo Applying w10.reg...
   reg import "%~dp0w10.reg"
-  powershell.exe -NoProfile -Command "(New-Object -Com Shell.Application).NameSpace('shell:::{4234d49b-0245-4df3-b780-3893943456e1}').Items() | %%{ $_.Verbs() } | ? {$_.Name -match 'Un.*pin from Start'} | %%{$_.DoIt()}"
+  rem ===== [CHANGE 4: call desktop mode routine] BEGIN =====
+  call :desktopMode10
+  rem ===== [CHANGE 4: call desktop mode routine] END =====
+  rem ===== [CHANGE 3: call new unpin routine] BEGIN =====
+  call :unpinStart10
+  rem ===== [CHANGE 3: call new unpin routine] END =====
 ) else (
   echo OS not recognized as Windows 10 or Windows 11.
 )
 goto :eof
+
+rem ===== [CHANGE 3: unpin Start tiles on Win10] BEGIN =====
+:unpinStart10
+echo Removing all pinned tiles from Start menu..
+set "layout=%ProgramData%\EmptyStartLayout.xml"
+set "pol=HKCU\Software\Policies\Microsoft\Windows\Explorer"
+
+rem Back up the current layout to the Desktop
+powershell.exe -NoProfile -Command "Export-StartLayout -Path ([Environment]::GetFolderPath('Desktop') + '\StartLayout_backup.xml')"
+
+rem Write an empty layout
+(
+echo ^<LayoutModificationTemplate xmlns="http://schemas.microsoft.com/Start/2014/LayoutModification" xmlns:defaultlayout="http://schemas.microsoft.com/Start/2014/FullDefaultLayout" Version="1"^>
+echo   ^<LayoutOptions StartTileGroupCellWidth="6" /^>
+echo   ^<DefaultLayoutOverride^>
+echo     ^<StartLayoutCollection^>
+echo       ^<defaultlayout:StartLayout GroupCellWidth="6" /^>
+echo     ^</StartLayoutCollection^>
+echo   ^</DefaultLayoutOverride^>
+echo ^</LayoutModificationTemplate^>
+) > "%layout%"
+
+rem Apply it by policy and restart Explorer
+reg add "%pol%" /v StartLayoutFile /t REG_EXPAND_SZ /d "%layout%" /f >nul
+reg add "%pol%" /v LockedStartLayout /t REG_DWORD /d 1 /f >nul
+powershell.exe -NoProfile -Command "Stop-Process -Name explorer -Force; Start-Sleep -Seconds 10"
+rem ===== [CHANGE 5: keep Start as apps list only] BEGIN =====
+choice /c YN /n /t 20 /d Y /m "Keep Start as apps list only (no pinning)? [Y/N] (default Y in 20s): "
+if errorlevel 2 goto :unlockStart10
+
+rem Keep the empty layout locked and force the small (not full screen) Start
+reg add "%pol%" /v ForceStartSize /t REG_DWORD /d 1 /f >nul
+powershell.exe -NoProfile -Command "Stop-Process -Name explorer -Force"
+goto :eof
+
+:unlockStart10
+reg delete "%pol%" /v LockedStartLayout /f >nul
+reg delete "%pol%" /v StartLayoutFile /f >nul
+reg delete "%pol%" /v ForceStartSize /f >nul 2>&1
+powershell.exe -NoProfile -Command "Stop-Process -Name explorer -Force"
+del "%layout%" >nul 2>&1
+goto :eof
+rem ===== [CHANGE 5: keep Start as apps list only] END =====
+rem ===== [CHANGE 3: unpin Start tiles on Win10] END =====
+
+rem ===== [CHANGE 4: desktop mode only on Win10] BEGIN =====
+:desktopMode10
+echo Force desktop mode and hide Tablet mode button..
+set "imm=HKCU\Software\Microsoft\Windows\CurrentVersion\ImmersiveShell"
+rem Desktop mode now and at sign-in, never switch automatically
+reg add "%imm%" /v TabletMode /t REG_DWORD /d 0 /f >nul
+reg add "%imm%" /v SignInMode /t REG_DWORD /d 1 /f >nul
+reg add "%imm%" /v ConvertibleSlateModePromptPreference /t REG_DWORD /d 0 /f >nul
+rem Unpin the Tablet mode button from Action Center
+reg add "HKCU\Control Panel\Quick Actions\Control Center\Unpinned" /v Microsoft.QuickAction.TabletMode /t REG_NONE /f >nul
+goto :eof
+rem ===== [CHANGE 4: desktop mode only on Win10] END =====
